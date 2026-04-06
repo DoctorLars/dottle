@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Dottle</title>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;600;700&family=Teko:wght@600&display=swap" rel="stylesheet">
+<style>
+body{background:#0f172a;color:#fff;font-family:'Rajdhani',sans-serif;padding:20px}
+.container{max-width:900px;margin:auto;position:relative}
+.title{text-align:center;font-size:4rem;font-family:'Teko'}
+.subtitle{text-align:center;opacity:.8}
+.modebar{text-align:center;margin-top:10px}
+.modebar button{margin:0 5px;padding:8px 16px;border:none;border-radius:8px;cursor:pointer;background:#1f2937;color:white}
+.modebar .active{background:#10b981;color:black}
+.statsBtn{position:absolute;top:10px;right:10px;background:#1f2937;color:white;border:none;border-radius:8px;padding:8px 12px;cursor:pointer}
+input{width:100%;padding:12px;margin-top:20px;border-radius:10px;border:none;font-size:1rem}
+input:disabled{opacity:.5}
+.suggestions{background:white;color:black;border-radius:8px;max-height:200px;overflow:auto}
+.suggestion{padding:8px;cursor:pointer}
+.suggestion:hover{background:#eee}
+.row{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:10px;margin:10px 0}
+.headerRow{text-align:center;opacity:.7;font-weight:bold}
+.cell{padding:10px;border-radius:8px;text-align:center;font-weight:bold;position:relative}
+.green{background:#10b981}
+.yellow{background:#f59e0b}
+.gray{background:#6b7280}
+.arrow{position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:12px}
+.rules{margin-top:30px;font-size:.9rem;opacity:.8}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center}
+.modalContent{background:#111827;padding:24px;border-radius:16px;width:340px;text-align:center}
+.countdown{text-align:center;margin-top:5px;font-size:.9rem;opacity:.7}
+.inlineBtn{margin-top:15px;padding:10px 16px;border:none;border-radius:10px;background:#10b981;color:black;cursor:pointer;font-weight:bold}
+</style>
+</head>
+<body>
+<div class="container">
+<button id="statsBtn" class="statsBtn">Stats</button>
+<div class="title">DOTTLE</div>
+<div id="puzzleNum" class="subtitle"></div>
+<div id="countdown" class="countdown"></div>
+
+<div class="modebar">
+<button id="dailyBtn" class="active">Daily</button>
+<button id="unlimitedBtn">Unlimited</button>
+</div>
+
+<input id="search" placeholder="Loading players...">
+<div id="suggestions" class="suggestions"></div>
+<div id="grid"></div>
+<button id="inlineNewGame" class="inlineBtn" style="display:none;">Play Again</button>
+
+<div class="rules">
+<strong>Rules:</strong><br>
+Green = exact match<br>
+Yellow = close (season ±5, TPE ±100, same side offense/defense)<br>
+Gray = incorrect<br>
+Arrows show higher ▲ or lower ▼<br>
+You have 8 guesses.
+</div>
+</div>
+
+<div id="modal" class="modal">
+<div class="modalContent">
+<div id="result" style="font-size:1.5rem;margin-bottom:10px;"></div>
+<div id="stats"></div>
+<button id="shareBtn" class="inlineBtn">Share</button>
+<button onclick="closeModal()" class="inlineBtn" style="background:#374151;color:white;">Close</button>
+</div>
+</div>
+
+<script>
+const MAX=8;
+const START=new Date('2026-04-02');
+const today=new Date();
+const todayKey=today.toISOString().slice(0,10);
+const puzzle=Math.floor((today-START)/(1000*60*60*24))+1;
+
+let players=[],mode='daily',lastWin=false;
+
+let state={
+ daily:{guesses:[],target:null,finished:false},
+ unlimited:{guesses:[],target:null,finished:false}
+};
+
+const OFF=["Quarterback","Running Back","Wide Receiver","Offensive Lineman","Tight End","Kicker"];
+const DEF=["Defensive End","Defensive Tackle","Safety","Cornerback","Linebacker"];
+
+const clean=p=>p.trim();
+const side=p=>OFF.includes(clean(p))?'O':DEF.includes(clean(p))?'D':null;
+const posColor=(a,b)=>a===b?'green':(side(a)&&side(a)===side(b)?'yellow':'gray');
+const valColor=(v,t,r)=>v===t?'green':Math.abs(v-t)<=r?'yellow':'gray';
+const arrow=(v,t)=>v===t?'':(v<t?'▲':'▼');
+
+function saveDaily(){ localStorage.setItem('dottle_daily_state',JSON.stringify({date:todayKey,...state.daily})); }
+function loadDaily(){ const s=JSON.parse(localStorage.getItem('dottle_daily_state')||'null'); if(s&&s.date===todayKey) state.daily=s; }
+
+async function load(){
+  try {
+    const res = await fetch("https://dottle.doc-status.workers.dev/");
+    
+    if(!res.ok){
+      throw new Error("Network response not ok");
+    }
+
+    const json = await res.json();
+
+    console.log("API RESPONSE:", json); // 👈 DEBUG
+
+    if(!json || !json.players || !json.daily){
+      throw new Error("Invalid API shape");
+    }
+
+    players = json.players.map(p => ({
+      name: p.name,
+      username: p.username,
+      season: Number(p.season),
+      tpe: Number(p.tpe),
+      position: p.position
+    }));
+
+    // build search index
+    players.forEach(p=>{
+      p.search=(p.name+" "+p.username).toLowerCase();
+    });
+
+    document.getElementById('search').placeholder="Search player...";
+
+    loadDaily();
+
+    // ✅ server-controlled daily
+    if(!state.daily.target) state.daily.target = json.daily;
+
+    if(!state.unlimited.target){
+      state.unlimited.target = players[Math.floor(Math.random()*players.length)];
+    }
+
+    render(); updateHeader(); lockInput(); toggleInlineBtn();
+
+// ✅ Auto-open stats if daily already completed
+if(mode === 'daily' && state.daily.finished){
+ setTimeout(()=>{
+   document.getElementById('result').style.display = 'none';
+   renderStats();
+   document.getElementById('modal').style.display = 'flex';
+ }, 300);
+}
+
+  } catch (err) {
+    console.error("LOAD ERROR:", err);
+    alert("Failed to load player data.");
+  }
+}
+
+function current(){return state[mode];}
+
+function render(){
+ const g=document.getElementById('grid');g.innerHTML='';
+ const h=document.createElement('div');h.className='row headerRow';
+ h.innerHTML=`<div>Player - User</div><div>Draft Season</div><div>Highest TPE</div><div>Position</div>`;
+ g.appendChild(h);
+
+ for(let i=0;i<MAX;i++){
+  const x=current().guesses[i];const r=document.createElement('div');r.className='row';
+  if(x){
+    const correct=x.name===current().target.name;
+    r.innerHTML=`<div class="cell ${correct?'green':'gray'}">${x.name} - ${x.username}</div>
+    <div class="cell ${valColor(x.season,current().target.season,5)}">${x.season}<span class='arrow'>${arrow(x.season,current().target.season)}</span></div>
+    <div class="cell ${valColor(x.tpe,current().target.tpe,100)}">${x.tpe}<span class='arrow'>${arrow(x.tpe,current().target.tpe)}</span></div>
+    <div class="cell ${posColor(x.position,current().target.position)}">${x.position}</div>`;
+  } else {
+    r.innerHTML=`<div class="cell gray">---</div><div class="cell gray">-</div><div class="cell gray">-</div><div class="cell gray">-</div>`;
+  }
+  g.appendChild(r);
+ }
+}
+
+function lockInput(){ document.getElementById('search').disabled=current().finished; }
+function toggleInlineBtn(){
+ document.getElementById('inlineNewGame').style.display = (mode==='unlimited' && current().finished) ? 'block':'none';
+}
+
+function addGuess(p){
+ if(current().finished) return;
+ current().guesses.push(p);
+ render();
+ if(p.name===current().target.name){current().finished=true;lastWin=true;end();}
+ else if(current().guesses.length>=MAX){current().finished=true;lastWin=false;end();}
+ if(mode==='daily') saveDaily();
+ lockInput(); toggleInlineBtn();
+}
+
+function end(){
+ saveStats(lastWin);
+
+ if(lastWin) launchConfetti();
+
+ setTimeout(()=>{
+   document.getElementById('modal').style.display='flex';
+
+   document.getElementById('result').style.display='block';
+   document.getElementById('result').innerText=lastWin?"You Win!":"You Lose";
+
+   // ✅ FIX: Only hide for unlimited
+   document.getElementById('shareBtn').style.display =
+     (mode === 'daily') ? 'inline-block' : 'none';
+
+   renderStats();
+ }, 400);
+
+ toggleInlineBtn();
+}
+
+function saveStats(win){
+ const key=mode==='daily'?'stats_daily':'stats_unlimited';
+ let s=JSON.parse(localStorage.getItem(key)||'{"played":0,"wins":0,"streak":0,"maxStreak":0,"dist":{}}');
+ s.played++;
+ if(win){s.wins++;s.streak++;s.maxStreak=Math.max(s.maxStreak,s.streak);s.dist[current().guesses.length]=(s.dist[current().guesses.length]||0)+1}
+ else{s.streak=0}
+ localStorage.setItem(key,JSON.stringify(s));
+}
+
+function renderStats(){
+ const key=mode==='daily'?'stats_daily':'stats_unlimited';
+ const s=JSON.parse(localStorage.getItem(key)||'{"played":0,"wins":0,"streak":0,"maxStreak":0,"dist":{}}');
+
+ const winPct = s.played ? Math.round(s.wins/s.played*100) : 0;
+
+ let html = `
+ <div style="font-weight:bold;font-size:1.2rem;margin-bottom:10px;">STATISTICS</div>
+ <div style="display:flex;justify-content:space-between;margin-bottom:15px;">
+   <div><div>${s.played||0}</div><small>Played</small></div>
+   <div><div>${winPct}</div><small>Win %</small></div>
+   <div><div>${s.streak||0}</div><small>Streak</small></div>
+   <div><div>${s.maxStreak||0}</div><small>Max</small></div>
+ </div>
+
+ <div style="font-weight:bold;margin-bottom:8px;">GUESS DISTRIBUTION</div>
+ `;
+
+ let maxVal = 1;
+ for(let i=1;i<=MAX;i++){
+   maxVal = Math.max(maxVal, s.dist?.[i] || 0);
+ }
+
+for(let i=1;i<=MAX;i++){
+  const v = s.dist?.[i] || 0;
+  const widthPct = maxVal ? (v / maxVal) * 100 : 0;
+
+  html += `
+  <div style="display:flex;align-items:center;margin:4px 0;">
+    
+    <div style="width:20px;">${i}</div>
+
+    <div style="
+      margin-left:6px;
+      background:#10b981;
+      height:20px;
+      border-radius:4px;
+      display:flex;
+      align-items:center;
+      justify-content:flex-end; /* ✅ pushes number right */
+      padding-right:12px;
+      width:calc(${widthPct}% - 30px);
+      min-width:${v > 0 ? 36 : 0}px;
+      box-sizing:border-box;
+    ">
+      ${v > 0 ? v : ''}
+    </div>
+
+  </div>
+  `;
+}
+
+ document.getElementById('stats').innerHTML=html;
+}
+
+function didWin(){
+ return current().guesses.some(g => g.name === current().target.name);
+}
+
+function share(){
+ const win = didWin();
+ const guesses = current().guesses.length;
+
+ let txt = `Dottle #${puzzle} - ${win ? guesses : 'X'}/${MAX}`;
+
+ // ✅ Only add trophy if win
+ if(win) txt += ' 🏆';
+
+ txt += '\n';
+
+ current().guesses.forEach(g=>{
+   // ✅ If win AND this is the correct row → all green
+   if(win && g.name === current().target.name){
+     txt += '🟩🟩🟩🟩\n';
+     return;
+   }
+
+   let row = '';
+
+row += (g.name === current().target.name) ? '🟩' : '⬛';
+
+   row += valColor(g.season,current().target.season,5)==='green'?'🟩':
+          valColor(g.season,current().target.season,5)==='yellow'?'🟨':'⬛';
+
+   row += valColor(g.tpe,current().target.tpe,100)==='green'?'🟩':
+          valColor(g.tpe,current().target.tpe,100)==='yellow'?'🟨':'⬛';
+
+   row += posColor(g.position,current().target.position)==='green'?'🟩':
+          posColor(g.position,current().target.position)==='yellow'?'🟨':'⬛';
+
+   txt += row + '\n';
+ });
+
+ navigator.clipboard.writeText(txt);
+ alert('Copied!');
+}
+
+function updateHeader(){ document.getElementById('puzzleNum').innerText=mode==='daily'?`Dottle #${puzzle}`:'Unlimited'; }
+
+function updateCountdown(){
+ const now=new Date(); const tomorrow=new Date(now); tomorrow.setHours(24,0,0,0);
+ const diff=tomorrow-now;
+ const h=Math.floor(diff/1000/60/60);
+ const m=Math.floor((diff/1000/60)%60);
+ const s=Math.floor((diff/1000)%60);
+ document.getElementById('countdown').innerText=`Next puzzle in ${h}h ${m}m ${s}s`;
+}
+setInterval(updateCountdown,1000);
+
+function closeModal(){document.getElementById('modal').style.display='none'}
+
+function launchConfetti(){
+ const canvas = document.createElement('canvas');
+ canvas.style.position = 'fixed';
+ canvas.style.top = 0;
+ canvas.style.left = 0;
+ canvas.style.width = '100%';
+ canvas.style.height = '100%';
+ canvas.style.pointerEvents = 'none';
+ canvas.width = window.innerWidth;
+ canvas.height = window.innerHeight;
+ document.body.appendChild(canvas);
+
+ const ctx = canvas.getContext('2d');
+
+ const pieces = Array.from({length:120}).map(()=>({
+   x: Math.random()*canvas.width,
+   y: Math.random()*-canvas.height,
+   r: Math.random()*6+2,
+   d: Math.random()*120,
+   color: `hsl(${Math.random()*360},100%,50%)`,
+   tilt: Math.random()*10-5
+ }));
+
+ let angle = 0;
+
+ function draw(){
+   ctx.clearRect(0,0,canvas.width,canvas.height);
+
+   pieces.forEach(p=>{
+     ctx.beginPath();
+     ctx.fillStyle=p.color;
+     ctx.fillRect(p.x,p.y,p.r,p.r);
+
+     p.y += Math.cos(angle+p.d)+3+p.r/2;
+     p.x += Math.sin(angle);
+   });
+
+   angle += 0.01;
+
+   if(pieces.some(p=>p.y < canvas.height)){
+     requestAnimationFrame(draw);
+   } else {
+     document.body.removeChild(canvas);
+   }
+ }
+
+ draw();
+}
+
+document.getElementById('statsBtn').onclick=()=>{
+ document.getElementById('result').style.display='none';
+
+ // ✅ Only show share if viewing DAILY
+ document.getElementById('shareBtn').style.display =
+   (mode === 'daily') ? 'inline-block' : 'none';
+
+ renderStats();
+ document.getElementById('modal').style.display='flex';
+};
+document.getElementById('shareBtn').onclick=share;
+
+document.getElementById('dailyBtn').onclick=()=>{
+ mode='daily';
+ document.getElementById('dailyBtn').classList.add('active');
+ document.getElementById('unlimitedBtn').classList.remove('active');
+ updateHeader(); render(); lockInput(); toggleInlineBtn();
+};
+
+document.getElementById('unlimitedBtn').onclick=()=>{
+ mode='unlimited';
+ document.getElementById('unlimitedBtn').classList.add('active');
+ document.getElementById('dailyBtn').classList.remove('active');
+ updateHeader(); render(); lockInput(); toggleInlineBtn();
+};
+
+document.getElementById('inlineNewGame').onclick=()=>{
+ state.unlimited={guesses:[],target:players[Math.floor(Math.random()*players.length)],finished:false};
+ render(); lockInput(); toggleInlineBtn();
+};
+
+const input=document.getElementById('search');
+const suggestions=document.getElementById('suggestions');
+
+input.addEventListener('input',()=>{
+ if(current().finished) return;
+ const val=input.value.toLowerCase();
+ if(!val){suggestions.innerHTML='';return;}
+
+ const matches = players
+   .filter(p=>p.search.includes(val))
+   .sort((a,b)=>{
+     const aStarts=a.search.startsWith(val);
+     const bStarts=b.search.startsWith(val);
+     if(aStarts && !bStarts) return -1;
+     if(!aStarts && bStarts) return 1;
+     return a.name.localeCompare(b.name);
+   })
+   .slice(0,8);
+
+ suggestions.innerHTML=matches.map(p=>`<div class='suggestion'>${p.name} - ${p.username}<br><small>S${p.season} • ${p.tpe} TPE • ${p.position}</small></div>`).join('');
+
+ [...suggestions.children].forEach((el,i)=>{
+   el.onclick=()=>{addGuess(matches[i]);suggestions.innerHTML='';input.value='';};
+ });
+});
+
+load();
+</script>
+</body>
+</html>
